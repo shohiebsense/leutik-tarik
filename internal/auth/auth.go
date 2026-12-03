@@ -44,7 +44,7 @@ type Accounts struct {
 // LoadAccounts reads a users file of the form:
 //
 //	users:
-//	  shohieb: "$2b$10$..."
+//	shohieb: "<bcrypt hash>"
 //
 // Passwords are bcrypt hashes; make one with `caddy hash-password --plaintext`
 // or `htpasswd -nB <user>`.
@@ -92,9 +92,13 @@ func (a *Accounts) Verify(username, password string) bool {
 	return bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil
 }
 
-// fakeHash is a bcrypt hash of a random string at the same cost as the seeded
-// accounts, used only to equalise the timing of unknown usernames.
-const fakeHash = "$2b$10$tu2FYczV1mjIasdLHImeUeXsiISihjuDk3lT9n0EamT0BO47yYoK6"
+// fakeHash equalises the timing of unknown usernames: a bcrypt hash of a
+// fixed dummy string, generated once at startup at the same cost as the
+// seeded accounts. Generated, not hardcoded, so no hash literal ships in source.
+var fakeHash = func() string {
+	h, _ := bcrypt.GenerateFromPassword([]byte("timing-equaliser"), bcrypt.DefaultCost)
+	return string(h)
+}()
 
 // Session signs and verifies browser session cookies.
 type Session struct {

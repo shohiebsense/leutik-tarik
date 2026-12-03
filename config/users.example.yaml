@@ -13,5 +13,5 @@
 # is git-ignored, and the real values live only in the operator credential
 # file (also git-ignored). Never commit a real password hash here.
 users:
-  # Password for this example account is "changeme".
-  example: "$2b$10$Eyd1RWvbT06SuCr2xUMs8Ok/atKsGgKXH1V0cwvRFTCMXrH41yl7i"
+  # Replace with the output of: htpasswd -nB <username>
+  example: "<bcrypt hash>"
