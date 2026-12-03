@@ -589,7 +589,7 @@ func traceHeadline(spans []model.Span, traceID string, showRaw bool) (title, sub
 		Service:   root.ServiceName,
 	}
 	if i := strings.IndexByte(req.Target, '?'); i >= 0 && i+1 < len(req.Target) {
-		req.Query = req.Target[i+1:]
+		req.QueryParams = parseQueryParams(req.Target[i+1:])
 	}
 	if req.Method == "" && req.Route == "" && req.Target == "" {
 		req = nil
@@ -608,9 +608,9 @@ type traceRequest struct {
 	// HasBody distinguishes "no body was sent" from "the body was not captured",
 	// so the page can say which it is instead of rendering nothing.
 	HasBody bool
-	// Query is the raw query string from http.target, for requests that carry
-	// their data there instead of in a body.
-	Query string
+	// QueryParams are the parsed query-string key/value pairs, shown for every
+	// request that carries them — data can arrive in both the URL and the body.
+	QueryParams []attrRow
 	// Headers are the incoming HTTP headers, minus the ones already shown.
 	Headers   []attrRow
 	Method    string
@@ -620,6 +620,25 @@ type traceRequest struct {
 	ClientIP  string
 	UserAgent string
 	Service   string
+}
+
+// parseQueryParams splits a raw query string into sorted key/value rows so the
+// trace page can show request data that arrived in the URL, not the body.
+func parseQueryParams(raw string) []attrRow {
+	vals, err := url.ParseQuery(raw)
+	if err != nil || len(vals) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(vals))
+	for k := range vals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]attrRow, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, attrRow{Key: k, Value: strings.Join(vals[k], ", ")})
+	}
+	return out
 }
 
 // firstNonEmpty returns the first non-empty value.
@@ -1746,14 +1765,24 @@ const traceTemplate = `{{define "content"}}
 {{end}}
 
 {{if .Request}}
+{{if .Request.QueryParams}}
+<div class="payload">
+  <div class="k">query params</div>
+  <table class="attrs">
+  <tbody>
+  {{range .Request.QueryParams}}
+    <tr><td class="key"><code>{{.Key}}</code></td><td class="val">{{.Value}}</td></tr>
+  {{end}}
+  </tbody>
+  </table>
+</div>
+{{end}}
 <div class="payload">
   <div class="k">request body</div>
   {{if .Payload}}
   <pre>{{.Payload}}</pre>
   {{else}}
-  <p class="nobody">This request has no body payload{{if or (eq .Request.Method "GET") (eq .Request.Method "HEAD")}} — {{.Request.Method}} requests normally carry none{{end}}.
-    {{if .Request.Query}}<br>Its data is in the query string: <code>{{.Request.Query}}</code>{{else}}The caller sent no body and no query string for this request.{{end}}
-  </p>
+  <p class="nobody">This request has no body payload{{if or (eq .Request.Method "GET") (eq .Request.Method "HEAD")}} — {{.Request.Method}} requests normally carry none{{end}}.</p>
   {{end}}
 </div>
 {{end}}
