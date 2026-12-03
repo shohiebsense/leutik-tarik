@@ -56,8 +56,11 @@ spec:
             initialDelaySeconds: 30
             periodSeconds: 20
           resources:
-            requests: {cpu: 100m, memory: 512Mi}
-            limits: {memory: 2Gi}
+            requests: {cpu: 100m, memory: 2Gi}
+            # 2Gi starved the mark caches for 17 GiB on disk: queries were
+            # I/O-bound (CH CPU < 0.5 core, every page ~600ms). 4Gi holds the
+            # marks; node headroom was 7 GiB when this was raised (2026-12-03).
+            limits: {memory: 4Gi}
           volumeMounts:
             - name: data
               mountPath: /var/lib/clickhouse
