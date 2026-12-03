@@ -165,17 +165,22 @@ rules:
 
 func TestValidation(t *testing.T) {
 	cases := map[string]string{
-		"no version":       "defaults: {trace: 1d}\nrules: []\n",
-		"zero default":     "version: 1\ndefaults: {trace: 0s}\nrules: []\n",
-		"empty match":      "version: 1\ndefaults: {trace: 1d}\nrules:\n  - name: x\n    match: {}\n    keep: {trace: 1d}\n",
-		"zero keep":        "version: 1\ndefaults: {trace: 1d}\nrules:\n  - name: x\n    match: {outcome: [error]}\n    keep: {trace: 0s}\n",
-		"duplicate name":   "version: 1\ndefaults: {trace: 1d}\nrules:\n  - name: x\n    match: {outcome: [error]}\n    keep: {trace: 1d}\n  - name: x\n    priority: 5\n    match: {outcome: [success]}\n    keep: {trace: 1d}\n",
-		"unknown yaml key": "version: 1\ndefaults: {trace: 1d}\nrules: []\nretention: {}\n",
+		"no version":              "defaults: {trace: 1d}\nrules: []\n",
+		"zero default":            "version: 1\ndefaults: {trace: 0s}\nrules: []\n",
+		"empty match":             "version: 1\ndefaults: {trace: 1d}\nrules:\n  - name: x\n    match: {}\n    keep: {trace: 1d}\n",
+		"zero keep":               "version: 1\ndefaults: {trace: 1d}\nrules:\n  - name: x\n    match: {outcome: [error]}\n    keep: {trace: 0s}\n",
+		"duplicate name":          "version: 1\ndefaults: {trace: 1d}\nrules:\n  - name: x\n    match: {outcome: [error]}\n    keep: {trace: 1d}\n  - name: x\n    priority: 5\n    match: {outcome: [success]}\n    keep: {trace: 1d}\n",
+		"unknown yaml key":        "version: 1\ndefaults: {trace: 1d}\nrules: []\nretention: {}\n",
+		"retention over cap":      "version: 1\ndefaults: {trace: 91d}\nrules: []\n",
+		"rule retention over cap": "version: 1\ndefaults: {trace: 1d}\nrules:\n  - name: x\n    match: {outcome: [error]}\n    keep: {trace: 365d}\n",
 	}
 	for name, doc := range cases {
 		if _, err := Parse([]byte(doc)); err == nil {
 			t.Errorf("%s: expected an error", name)
 		}
+	}
+	if _, err := Parse([]byte("version: 1\ndefaults: {trace: 90d}\nrules: []\n")); err != nil {
+		t.Errorf("90d is at the cap and should parse: %v", err)
 	}
 }
 

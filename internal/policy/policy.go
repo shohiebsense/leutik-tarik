@@ -126,6 +126,11 @@ func Parse(b []byte) (*Policy, error) {
 	return &p, nil
 }
 
+// maxRetention bounds the growth budget a policy can grant. Nothing else
+// checks disk headroom against configured retention, so a typo like 365d
+// would otherwise silently commit the disk to filling up.
+const maxRetention = 90 * 24 * time.Hour
+
 // Validate rejects a policy that cannot behave predictably.
 func (p *Policy) Validate() error {
 	var errs []error
@@ -134,6 +139,9 @@ func (p *Policy) Validate() error {
 	}
 	if p.Defaults.Trace.Duration() <= 0 {
 		errs = append(errs, errors.New("defaults.trace must be > 0"))
+	}
+	if p.Defaults.Trace.Duration() > maxRetention {
+		errs = append(errs, fmt.Errorf("defaults.trace %s exceeds the %s cap — lower it: retention is the disk-growth budget", HumanDuration(p.Defaults.Trace.Duration()), HumanDuration(maxRetention)))
 	}
 	seen := map[string]bool{}
 	for i, r := range p.Rules {
@@ -146,6 +154,9 @@ func (p *Policy) Validate() error {
 		seen[r.Name] = true
 		if r.Keep.Trace.Duration() <= 0 {
 			errs = append(errs, fmt.Errorf("rule %q: keep.trace must be > 0", r.Name))
+		}
+		if r.Keep.Trace.Duration() > maxRetention {
+			errs = append(errs, fmt.Errorf("rule %q: keep.trace %s exceeds the %s cap — lower it: retention is the disk-growth budget", r.Name, HumanDuration(r.Keep.Trace.Duration()), HumanDuration(maxRetention)))
 		}
 		if r.Match.empty() {
 			errs = append(errs, fmt.Errorf("rule %q: match has no fields, so it would match everything — put that in defaults", r.Name))
