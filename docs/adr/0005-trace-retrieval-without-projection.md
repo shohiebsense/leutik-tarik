@@ -1,6 +1,6 @@
 # ADR 0005 — Trace retrieval without a projection
 
-Status: accepted (supersedes the projection proposal in review B4).
+Status: superseded by ADR 0007 (projection), which ADR 0005 itself reserved for "measurements at real volume" — reached 2026-12-03, see ADR 0007.
 Date: 2026-11-17. Measured on ClickHouse 26.10.4, 2M spans, same data in each table.
 
 ## Problem
