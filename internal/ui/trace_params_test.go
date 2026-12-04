@@ -37,7 +37,7 @@ func TestTraceShowsQueryParams(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/traces/tq", nil))
 	page := rec.Body.String()
 
-	for _, want := range []string{"query params", "channel", "ovo", "amount", "25000"} {
+	for _, want := range []string{"query params", "channel", "ovo", "amount", "25000", "?channel=ovo&amp;amount=25000"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("trace page missing %q", want)
 		}
@@ -64,6 +64,9 @@ func TestTraceWithoutQueryParams(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/traces/tn", nil))
 	if strings.Contains(rec.Body.String(), "query params") {
 		t.Error("empty query-params block rendered for a request without one")
+	}
+	if !strings.Contains(rec.Body.String(), "no url query") {
+		t.Error("trace page missing the no-url-query note under the title")
 	}
 }
 

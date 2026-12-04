@@ -624,6 +624,13 @@ func traceHeadline(spans []model.Span, traceID string, showRaw bool) (title, sub
 	}
 	title = name
 	subtitle = "trace " + traceID + " · " + root.ServiceName
+	if target := root.Attributes["http.target"]; target != "" {
+		if i := strings.IndexByte(target, '?'); i >= 0 && i+1 < len(target) {
+			subtitle += " · ?" + target[i+1:]
+		} else {
+			subtitle += " · no url query"
+		}
+	}
 
 	req = &traceRequest{
 		Method:    root.HTTPMethod,
