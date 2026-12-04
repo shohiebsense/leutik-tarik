@@ -376,6 +376,10 @@ func (u UI) Operations(w http.ResponseWriter, r *http.Request) {
 	if t, ok := parseTime(r.URL.Query().Get("cursor")); ok {
 		q.Cursor, live = t, false
 	}
+	// Grouped by default: one row per request identity instead of a trace
+	// repeating the same endpoint. ?group=0 or a paged cursor asks for the flat
+	// list; the toggle is a plain link, zero JavaScript.
+	grouped := r.URL.Query().Get("group") != "0" && q.Cursor.IsZero()
 	last := durationParam(span)
 	if !live {
 		// A frozen window still needs a length for its labels.
@@ -418,6 +422,29 @@ func (u UI) Operations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The grouped directory. Rows carry their own drill-down link: the same
+	// filters and window, scoped to that one request, in the flat list view.
+	var groups []requestGroupRow
+	if grouped {
+		g, gerr := u.Store.GroupOperations(r.Context(), q)
+		if gerr != nil {
+			http.Error(w, gerr.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, gr := range g {
+			gr := gr
+			params := r.URL.Query()
+			params.Set("group", "0")
+			params.Del("cursor")
+			params.Set("method", gr.Method)
+			params.Set("route", gr.Route)
+			groups = append(groups, requestGroupRow{
+				RequestGroup: gr,
+				ListURL:      basePath + "?" + params.Encode(),
+			})
+		}
+	}
+
 	// The footer states the totals for the window it just showed, so the live
 	// line and the table can never disagree.
 	var totalErrors int
@@ -428,23 +455,40 @@ func (u UI) Operations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Paging is offered only when the page came back full: a short page is the
-	// end of the list, and a link to an empty page reads as a bug.
+	// end of the list, and a link to an empty page reads as a bug. Cursor paging
+	// is a flat-list mechanic; the grouped view has no cursor.
 	var olderURL string
-	if len(spans) == q.Limit {
+	if len(spans) == q.Limit && !grouped {
 		olderURL = pageURL(basePath, r.URL.Query(), spans[len(spans)-1].StartTime)
 	}
 
+	// Toggle links, both plain URLs: the grouped view offers the every-trace
+	// list, the flat view offers the directory back.
+	toggleParams := r.URL.Query()
+	if grouped {
+		toggleParams.Set("group", "0")
+	} else {
+		toggleParams.Del("group")
+	}
+	toggleURL := basePath
+	if enc := toggleParams.Encode(); enc != "" {
+		toggleURL += "?" + enc
+	}
+
 	render(w, r, operationsView, map[string]any{
-		"Strip":    strip,
-		"Title":    title,
-		"Service":  service,
-		"BasePath": basePath,
-		"Spans":    spans,
-		"Query":    q,
-		"Outcomes": outcomes,
-		"From":     fromStr,
-		"To":       toStr,
-		"Window":   to.Sub(from),
+		"Strip":     strip,
+		"Title":     title,
+		"Service":   service,
+		"BasePath":  basePath,
+		"Spans":     spans,
+		"Groups":    groups,
+		"Grouped":   grouped,
+		"ToggleURL": toggleURL,
+		"Query":     q,
+		"Outcomes":  outcomes,
+		"From":      fromStr,
+		"To":        toStr,
+		"Window":    to.Sub(from),
 		// HumanDuration has a minutes rung ("15m"); the template's human helper
 		// stops at hours, so a 15-minute window would read "15m0s".
 		"WindowLabel": policy.HumanDuration(to.Sub(from)),
@@ -533,6 +577,14 @@ const inputTimeLayout = "2006-01-02 15:04"
 // parseTime accepts the display layout, RFC3339, and a bare date.
 func parseTime(v string) (time.Time, bool) { return parseTimeInDisplay(v) }
 
+// requestGroupRow is one directory row: the request identity plus the link
+// into its flat trace list.
+type requestGroupRow struct {
+	store.RequestGroup
+	ListURL string
+}
+
+// traceRow describes one row of the flat trace list.
 type traceRow struct {
 	Span   model.Span
 	Offset time.Duration
@@ -1680,8 +1732,32 @@ const operationsTemplate = `{{define "content"}}
 {{/* Everything the clock moves lives in here and is swapped as one unit. */}}
 <section id="live"
   {{if .Live}}data-live-url="{{.LiveURL}}" data-live-interval="{{.PollSeconds}}"{{end}}>
-<p class="dim">{{.WindowLabel}} window · {{.TotalSpans}} operations · {{.TotalErrors}} failed · from {{.From}} to {{.To}}
-{{if .Live}} · <b>live</b>{{if .PollSeconds}}, updates every {{.PollSeconds}}s{{end}} — <a href="{{.PinnedURL}}">freeze this window</a>{{else}} · frozen — <a href="{{.LiveURL}}">back to live</a>{{end}}</p>
+<p class="dim">{{.WindowLabel}} window · {{if .Grouped}}{{len .Groups}} requests · {{end}}{{.TotalSpans}} operations · {{.TotalErrors}} failed · from {{.From}} to {{.To}}
+{{if .Live}} · <b>live</b>{{if .PollSeconds}}, updates every {{.PollSeconds}}s{{end}} — <a href="{{.PinnedURL}}">freeze this window</a>{{else}} · frozen — <a href="{{.LiveURL}}">back to live</a>{{end}}
+{{if .Grouped}} — <a href="{{.ToggleURL}}">show every trace</a>{{else}} — <a href="{{.ToggleURL}}">group by request</a>{{end}}</p>
+{{if .Grouped}}
+<table>
+<thead><tr><th>Last seen</th><th>Request</th><th>Traces</th><th>Failed</th><th>p50</th><th>p95</th></tr></thead>
+<tbody>
+{{range .Groups}}
+<tr class="rowlink">
+  <td><a class="rowhit" href="{{.ListURL}}">{{ts .LastSeen}}</a>{{ts .LastSeen}}</td>
+  <td>{{if .Method}}<b>{{.Method}}</b>{{end}} {{if .Route}}{{.Route}}{{else}}<span class="dim">(no route)</span>{{end}}
+    {{if not $.Service}}<span class="svc">{{.Service}}</span>{{end}}</td>
+  <td>{{.Count}}</td>
+  <td class="{{if .Errors}}bad{{end}}">{{if .Errors}}{{.Errors}}{{else}}0{{end}}</td>
+  <td>{{dur .P50}}</td>
+  <td>{{dur .P95}}</td>
+</tr>
+{{else}}
+<tr><td colspan="6" class="dim">{{.EmptyReason}}
+      Check the filters above — a filter on method or outcome excludes whole
+      families of requests. <a href="{{.ClearURL}}">clear all filters</a>, or
+      widen the period.</td></tr>
+{{end}}
+</tbody>
+</table>
+{{else}}
 <table>
 <thead><tr><th>Time</th><th>Request</th><th>Duration</th><th>Outcome</th></tr></thead>
 <tbody>
@@ -1706,6 +1782,7 @@ const operationsTemplate = `{{define "content"}}
 {{end}}
 </tbody>
 </table>
+{{end}}
 {{if or .OlderURL .HasCursor}}
 <p class="dim">
   {{if .HasCursor}}<a href="{{.NewestURL}}">↑ newest</a>{{if .OlderURL}} · {{end}}{{end}}

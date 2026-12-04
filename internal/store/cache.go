@@ -44,7 +44,7 @@ func NewCachedReads(inner interface {
 	Store
 	Stats
 }) *CachedReads {
-	return &CachedReads{Store: inner, stats: inner, ops: map[string]opsEntry{}, statsCache: map[string]statsEntry{}, now: time.Now}
+	return &CachedReads{Store: inner, stats: inner, ops: map[string]opsEntry{}, statsCache: map[string]statsEntry{}, groups: map[string]groupEntry{}, now: time.Now}
 }
 
 // CachedReads implements Store and Stats, caching only the two whole-window
@@ -56,6 +56,7 @@ type CachedReads struct {
 	mu         sync.Mutex
 	ops        map[string]opsEntry
 	statsCache map[string]statsEntry
+	groups     map[string]groupEntry
 	now        func() time.Time // injectable for tests
 }
 
@@ -66,6 +67,11 @@ type storeStats = Stats
 type opsEntry struct {
 	expires time.Time
 	spans   []model.Span
+}
+
+type groupEntry struct {
+	expires time.Time
+	groups  []RequestGroup
 }
 
 type statsEntry struct {
@@ -87,6 +93,28 @@ func (c *CachedReads) getOps(key string, now time.Time) ([]model.Span, bool) {
 	return e.spans, true
 }
 
+// GroupOperations answers from the cache under the same contract as
+// ListOperations: live windows only, identical query inside one TTL.
+func (c *CachedReads) GroupOperations(ctx context.Context, q Query) ([]RequestGroup, error) {
+	if q.CacheTTL <= 0 {
+		return c.Store.GroupOperations(ctx, q)
+	}
+	key := fmt.Sprintf("grp|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s",
+		q.Limit, b2i(q.IncludeBackground), q.Service, q.Route, q.Method, q.Outcome, q.Text,
+		bucketKey(q.From, q.CacheTTL), bucketKey(q.To, q.CacheTTL),
+		bucketKey(q.Cursor, q.CacheTTL))
+	now := c.now()
+	if groups, ok := c.getGroups(key, now); ok {
+		return groups, nil
+	}
+	groups, err := c.Store.GroupOperations(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	c.setGroups(key, groups, q.CacheTTL, now)
+	return groups, nil
+}
+
 func (c *CachedReads) setOps(key string, spans []model.Span, ttl time.Duration, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -98,6 +126,33 @@ func (c *CachedReads) setOps(key string, spans []model.Span, ttl time.Duration, 
 		}
 	}
 	c.ops[key] = opsEntry{expires: now.Add(ttl), spans: spans}
+}
+
+func (c *CachedReads) getGroups(key string, now time.Time) ([]RequestGroup, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.groups[key]
+	if !ok {
+		return nil, false
+	}
+	if now.After(e.expires) {
+		delete(c.groups, key)
+		return nil, false
+	}
+	return e.groups, true
+}
+
+func (c *CachedReads) setGroups(key string, groups []RequestGroup, ttl time.Duration, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.groups) >= 256 {
+		for k, e := range c.groups {
+			if now.After(e.expires) {
+				delete(c.groups, k)
+			}
+		}
+	}
+	c.groups[key] = groupEntry{expires: now.Add(ttl), groups: groups}
 }
 
 func (c *CachedReads) getStats(key string, now time.Time) ([]ServiceStat, bool) {

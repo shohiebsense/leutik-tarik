@@ -103,6 +103,20 @@ func (e EndpointStat) ErrorRate() float64 {
 	return float64(e.Errors) / float64(e.Count)
 }
 
+// RequestGroup is one request identity (service + method + route) collapsed
+// across a window: the operations directory shows one row per request instead
+// of every trace repeating the same endpoint.
+type RequestGroup struct {
+	Service  string
+	Method   string
+	Route    string
+	Count    int64
+	Errors   int64
+	P50      time.Duration
+	P95      time.Duration
+	LastSeen time.Time
+}
+
 // TopFunctions ranks functions by self time inside one profile.
 //
 // Self time is the actionable number: it is time spent *in* the function, not

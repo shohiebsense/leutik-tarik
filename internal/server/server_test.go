@@ -78,9 +78,11 @@ func TestIngestThenListAndDetail(t *testing.T) {
 		t.Fatalf("ingest status = %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Operations list.
+	// Operations list. The flat view (?group=0) is what this test is about:
+	// every trace row with its status and outcome. The grouped default is
+	// checked below.
 	rec2 := httptest.NewRecorder()
-	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/operations", nil))
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/operations?group=0", nil))
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("list status = %d", rec2.Code)
 	}
@@ -88,6 +90,21 @@ func TestIngestThenListAndDetail(t *testing.T) {
 		if !strings.Contains(rec2.Body.String(), want) {
 			t.Errorf("operations page missing %q", want)
 		}
+	}
+
+	// Grouped default: one directory row for the request, not one per trace.
+	rec2g := httptest.NewRecorder()
+	h.ServeHTTP(rec2g, httptest.NewRequest(http.MethodGet, "/operations", nil))
+	if rec2g.Code != http.StatusOK {
+		t.Fatalf("grouped list status = %d", rec2g.Code)
+	}
+	for _, want := range []string{"POST", "/v1/payments/{id}", "group=0", "p50"} {
+		if !strings.Contains(rec2g.Body.String(), want) {
+			t.Errorf("grouped operations page missing %q", want)
+		}
+	}
+	if got := strings.Count(rec2g.Body.String(), "open trace "); got != 0 {
+		t.Errorf("grouped view lists individual traces (%d rows), want a directory", got)
 	}
 
 	// Trace detail (waterfall).

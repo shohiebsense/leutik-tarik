@@ -84,8 +84,9 @@ func TestOperationsCursorPaging(t *testing.T) {
 		return w.Body.String()
 	}
 
-	// Page 1: a full page offers an older link.
-	page1 := get("/operations/svc?last=1h")
+	// Page 1: a full page offers an older link. Cursor paging lives on the flat
+	// list, which ?group=0 selects.
+	page1 := get("/operations/svc?last=1h&group=0")
 	if got := strings.Count(page1, "open trace "); got != store.MaxLimit {
 		t.Fatalf("page 1 rows = %d, want %d", got, store.MaxLimit)
 	}

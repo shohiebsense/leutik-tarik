@@ -18,6 +18,9 @@ type Store interface {
 	// ListOperations returns root spans (an operation == the root of a trace),
 	// newest first, filtered by q.
 	ListOperations(ctx context.Context, q Query) ([]model.Span, error)
+	// GroupOperations collapses the same filtered window into one row per
+	// request identity (service + method + route), newest group first.
+	GroupOperations(ctx context.Context, q Query) ([]RequestGroup, error)
 	// GetTrace returns every span of one trace ordered by start time.
 	GetTrace(ctx context.Context, traceID string) ([]model.Span, error)
 
@@ -92,6 +95,74 @@ func (m *Memory) Insert(_ context.Context, records []model.Record) error {
 }
 
 func (m *Memory) ListOperations(_ context.Context, q Query) ([]model.Span, error) {
+	spans, err := m.listOperationsSpans(q)
+	if err != nil {
+		return nil, err
+	}
+	if n := q.limit(); len(spans) > n {
+		spans = spans[:n]
+	}
+	return spans, nil
+}
+
+// GroupOperations filters exactly like ListOperations, then aggregates the
+// survivors by request identity so the two views can never disagree about
+// what an operation is.
+func (m *Memory) GroupOperations(_ context.Context, q Query) ([]RequestGroup, error) {
+	spans, err := m.listOperationsSpans(q)
+	if err != nil {
+		return nil, err
+	}
+	if n := q.limit() * 4; len(spans) > n { // a group needs >= 1 span; a cap keeps pathological inputs bounded
+		spans = spans[:n]
+	}
+	type key struct{ s, m, r string }
+	by := map[key]*RequestGroup{}
+	durs := map[key][]time.Duration{}
+	for _, s := range spans {
+		k := key{s.ServiceName, s.HTTPMethod, s.HTTPRoute}
+		g, ok := by[k]
+		if !ok {
+			g = &RequestGroup{Service: k.s, Method: k.m, Route: k.r}
+			by[k] = g
+		}
+		g.Count++
+		durs[k] = append(durs[k], s.Duration)
+		if s.Outcome == model.OutcomeError || s.Outcome == model.OutcomeServerError {
+			g.Errors++
+		}
+		if s.StartTime.After(g.LastSeen) {
+			g.LastSeen = s.StartTime
+		}
+	}
+	all := make([]RequestGroup, 0, len(by))
+	for k, g := range by {
+		ds := durs[k]
+		sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
+		// Linear interpolation between ranks, the same semantics as CH's
+		// quantile(), so the memory store cannot quietly disagree with prod.
+		quantile := func(q float64) time.Duration {
+			idx := q * float64(len(ds)-1)
+			lo := int(idx)
+			hi := lo + 1
+			if hi >= len(ds) {
+				hi = lo
+			}
+			frac := idx - float64(lo)
+			return time.Duration(float64(ds[lo])*(1-frac) + float64(ds[hi])*frac)
+		}
+		g.P50 = quantile(0.5)
+		g.P95 = quantile(0.95)
+		all = append(all, *g)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].LastSeen.After(all[j].LastSeen) })
+	if n := q.limit(); len(all) > n {
+		all = all[:n]
+	}
+	return all, nil
+}
+
+func (m *Memory) listOperationsSpans(q Query) ([]model.Span, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -137,9 +208,6 @@ func (m *Memory) ListOperations(_ context.Context, q Query) ([]model.Span, error
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartTime.After(out[j].StartTime) })
-	if n := q.limit(); len(out) > n {
-		out = out[:n]
-	}
 	return out, nil
 }
 

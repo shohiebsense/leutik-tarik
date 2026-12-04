@@ -189,3 +189,45 @@ func TestMemoryRouteContains(t *testing.T) {
 		t.Errorf("route abt matched %d spans, want 1", len(got))
 	}
 }
+
+// The operations directory collapses a window into one row per request
+// identity: same filters as the flat list, aggregated.
+func TestGroupOperationsCollapsesByRequest(t *testing.T) {
+	s := store.NewMemory()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	var recs []model.Record
+	// Two traces on the same endpoint, one failing.
+	recs = append(recs, mkRec("t1", "s1", "/pay", time.Second, model.OutcomeSuccess, now.Add(-time.Minute)))
+	recs = append(recs, mkRec("t2", "s2", "/pay", 2*time.Second, model.OutcomeServerError, now))
+	// A different endpoint, older.
+	recs = append(recs, mkRec("t3", "s3", "/other", 500*time.Millisecond, model.OutcomeSuccess, now.Add(-time.Hour)))
+	// A child span must not become its own group.
+	recs = append(recs, model.Record{Span: model.Span{TraceID: "t1", SpanID: "child", ParentSpanID: "s1",
+		ServiceName: "svc", HTTPRoute: "/pay", HTTPMethod: "GET", Outcome: model.OutcomeSuccess,
+		StartTime: now.Add(-time.Minute), EndTime: now.Add(-time.Minute).Add(time.Second), Duration: time.Second}})
+	if err := s.Insert(ctx, recs); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.GroupOperations(ctx, store.Query{From: now.Add(-2 * time.Hour), To: now.Add(time.Minute), Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 groups, got %d", len(got))
+	}
+	if got[0].Route != "/pay" {
+		t.Errorf("newest group = %q, want /pay", got[0].Route)
+	}
+	if got[0].Count != 2 || got[0].Errors != 1 {
+		t.Errorf("/pay count/errors = %d/%d, want 2/1", got[0].Count, got[0].Errors)
+	}
+	if got[1].Route != "/other" || got[1].Count != 1 || got[1].Errors != 0 {
+		t.Errorf("second group = %+v, want /other 1/0", got[1])
+	}
+	if got[0].P50 != 1500*time.Millisecond || got[0].P95 != 1950*time.Millisecond {
+		t.Errorf("quantiles = %v/%v, want 1.5s/1.95s (linear interpolation, like CH)", got[0].P50, got[0].P95)
+	}
+}

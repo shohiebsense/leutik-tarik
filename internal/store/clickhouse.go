@@ -107,6 +107,21 @@ func (c *ClickHouse) Insert(ctx context.Context, records []model.Record) error {
 }
 
 func (c *ClickHouse) ListOperations(ctx context.Context, q Query) ([]model.Span, error) {
+	where, args := operationsWhere(q)
+
+	// ReplacingMergeTree can hold duplicate rows until a merge, so collapse
+	// them here. LIMIT 1 BY is cheaper than FINAL (measured 1 vs seconds at
+	// scale) and needs no extra pass.
+	sql := fmt.Sprintf(`SELECT %s FROM spans WHERE %s ORDER BY start_time DESC LIMIT 1 BY trace_id, span_id LIMIT %d`,
+		rowColumns, where, q.limit())
+
+	return c.query(ctx, sql, args)
+}
+
+// operationsWhere builds the shared filter for both operations reads (the flat
+// trace list and the grouped directory). One source so a filter change cannot
+// half-apply to one view and not the other.
+func operationsWhere(q Query) (string, []any) {
 	var where []string
 	var args []any
 	// An operation is something that received work. A client span with no
@@ -164,14 +179,54 @@ func (c *ClickHouse) ListOperations(ctx context.Context, q Query) ([]model.Span,
 		where = append(where, "start_time < ?")
 		args = append(args, chTime(q.Cursor))
 	}
+	return strings.Join(where, " AND "), args
+}
 
-	// ReplacingMergeTree can hold duplicate rows until a merge, so collapse
-	// them here. LIMIT 1 BY is cheaper than FINAL (measured 1 vs seconds at
-	// scale) and needs no extra pass.
-	sql := fmt.Sprintf(`SELECT %s FROM spans WHERE %s ORDER BY start_time DESC LIMIT 1 BY trace_id, span_id LIMIT %d`,
-		rowColumns, strings.Join(where, " AND "), q.limit())
+// GroupOperations collapses the window's operations into one row per request
+// identity (service + method + route). The directory view's query: same filters
+// as ListOperations, aggregated, so the page shows categories instead of a
+// trace repeating the same endpoint.
+func (c *ClickHouse) GroupOperations(ctx context.Context, q Query) ([]RequestGroup, error) {
+	where, args := operationsWhere(q)
+	sql := fmt.Sprintf(`SELECT service_name, http_method, http_route,
+			count() AS n,
+			countIf(outcome IN ('error', 'server_error')) AS errors,
+			quantile(0.5)(duration_ms) AS p50_ms,
+			quantile(0.95)(duration_ms) AS p95_ms,
+			max(start_time) AS last_seen
+		FROM (SELECT trace_id, span_id, service_name, http_method, http_route, outcome, duration_ms, start_time
+			FROM spans WHERE %s LIMIT 1 BY trace_id, span_id)
+		GROUP BY service_name, http_method, http_route
+		ORDER BY last_seen DESC
+		LIMIT %d`, where, q.limit())
 
-	return c.query(ctx, sql, args)
+	rows, err := c.queryAggregate(ctx, sql, args)
+	if err != nil {
+		return nil, err
+	}
+	ms := func(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
+	var out []RequestGroup
+	for _, raw := range rows {
+		var r struct {
+			Service  string  `json:"service_name"`
+			Method   string  `json:"http_method"`
+			Route    string  `json:"http_route"`
+			N        int64   `json:"n"`
+			Errors   int64   `json:"errors"`
+			P50      float64 `json:"p50_ms"`
+			P95      float64 `json:"p95_ms"`
+			LastSeen string  `json:"last_seen"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return nil, err
+		}
+		out = append(out, RequestGroup{
+			Service: r.Service, Method: r.Method, Route: r.Route,
+			Count: r.N, Errors: r.Errors,
+			P50: ms(r.P50), P95: ms(r.P95), LastSeen: parseCHTime(r.LastSeen),
+		})
+	}
+	return out, nil
 }
 
 func (c *ClickHouse) GetTrace(ctx context.Context, traceID string) ([]model.Span, error) {
